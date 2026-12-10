@@ -34,9 +34,22 @@
   "build": {
     "appId": "app.unity",
     "productName": "Unity",
-    "directories": { "output": "release" },
-    "files": ["dist/**/*", "electron/**/*", "server/**/*", "public/icon*", "package.json"],
-    "win": { "target": ["nsis"], "icon": "public/icon.ico" },
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "server/**/*",
+      "public/icon*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "public/icon.ico"
+    },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
@@ -46,7 +59,20 @@
       "uninstallerIcon": "public/icon.ico",
       "installerHeaderIcon": "public/icon.ico"
     },
-    "mac": { "target": ["dmg"], "icon": "public/icon-512.png" },
-    "linux": { "target": ["AppImage", "deb"], "icon": "public/icon-512.png" }
-  }
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "public/icon-512.png"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "public/icon-512.png"
+    }
+  },
+  "description": "Unity \u2014 instant-join video rooms with hi-fi audio and host codes",
+  "author": "UrkelTech-Incorp"
 }
