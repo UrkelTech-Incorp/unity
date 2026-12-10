@@ -1,0 +1,7 @@
+{
+  "appId": "app.unity",
+  "appName": "Unity",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "plugins": {}
+}
