@@ -1,0 +1,161 @@
+import express from 'express';
+import cors from 'cors';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+const rooms = new Map();
+const MAX_PARTICIPANTS = 500;
+
+function createRoom(code) {
+  return {
+    code,
+    created: Date.now(),
+    settings: {
+      waitingRoomEnabled: false,
+      holdSuspiciousJoins: false,
+      locked: false,
+      maxParticipants: MAX_PARTICIPANTS
+    },
+    participants: new Map(),
+    signals: new Map(),
+    joinLog: [],
+    chat: []
+  };
+}
+
+function getOrCreateRoom(code) {
+  if (!rooms.has(code)) rooms.set(code, createRoom(code));
+  return rooms.get(code);
+}
+
+function scoreSpam(name, ip, room) {
+  let score = 0;
+  const reasons = [];
+  if (/https?:\/\/|t\.me\/|bit\.ly/i.test(name)) { score += 40; reasons.push('URL in name'); }
+  if (/^[a-z0-9]{12,}$/i.test(name) && name.length > 15) { score += 25; reasons.push('random-looking name'); }
+  const recent = room.joinLog.filter(j => Date.now() - j.ts < 60000 && j.ip === ip).length;
+  if (recent > 3) { score += 30; reasons.push('high join rate'); }
+  room.joinLog.push({ ip, ts: Date.now(), name });
+  if (room.joinLog.length > 100) room.joinLog.shift();
+  return { score, reasons };
+}
+
+app.get('/api/signal/:code/:id', (req, res) => {
+  const { code, id } = req.params;
+  const room = getOrCreateRoom(code);
+  if (!room.signals.has(id)) room.signals.set(id, []);
+  const queue = room.signals.get(id);
+  if (queue.length > 0) return res.json({ messages: queue.splice(0) });
+  const timeout = setTimeout(() => res.json({ messages: [] }), 20000);
+  const check = setInterval(() => {
+    if (queue.length > 0) {
+      clearTimeout(timeout);
+      clearInterval(check);
+      res.json({ messages: queue.splice(0) });
+    }
+  }, 500);
+  req.on('close', () => { clearTimeout(timeout); clearInterval(check); });
+});
+
+app.post('/api/signal/:code', (req, res) => {
+  const { code } = req.params;
+  const { to, from, type, payload } = req.body;
+  const room = getOrCreateRoom(code);
+  if (to === '*') {
+    for (const [id, q] of room.signals) {
+      if (id !== from) q.push({ from, type, payload });
+    }
+  } else if (room.signals.has(to)) {
+    room.signals.get(to).push({ from, type, payload });
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/join/:code', (req, res) => {
+  const { code } = req.params;
+  const { name, id } = req.body;
+  const ip = req.ip || 'unknown';
+  const room = getOrCreateRoom(code);
+  const activeCount = Array.from(room.participants.values()).filter(p => p.status !== 'left').length;
+  if (activeCount >= (room.settings.maxParticipants || MAX_PARTICIPANTS)) {
+    return res.status(403).json({ error: 'Room full', max: room.settings.maxParticipants || MAX_PARTICIPANTS });
+  }
+  const { score, reasons } = scoreSpam(name || 'Guest', ip, room);
+  const isHost = room.participants.size === 0;
+  const role = isHost ? 'host' : 'guest';
+  let status = 'in';
+  if (room.settings.locked) status = 'waiting';
+  else if (room.settings.waitingRoomEnabled && !isHost) status = 'waiting';
+  else if (room.settings.holdSuspiciousJoins && score > 40 && !isHost) status = 'waiting';
+  room.participants.set(id, { name: name || 'Guest', role, status, spamScore: score, reasons, pinned: false, audioMode: 'standard' });
+  for (const [pid, q] of room.signals) {
+    if (pid !== id) q.push({ from: 'server', type: 'participant-update', payload: { id, ...room.participants.get(id) } });
+  }
+  if (!room.signals.has(id)) room.signals.set(id, []);
+  const existing = {};
+  for (const [pid, p] of room.participants) {
+    if (pid !== id) existing[pid] = { id: pid, ...p };
+  }
+  room.signals.get(id).push({ from: 'server', type: 'full-state', payload: { participants: existing, settings: room.settings } });
+  res.json({ ok: true, role, status, spamScore: score, reasons, settings: room.settings, participantCount: activeCount + 1 });
+});
+
+app.post('/api/room/:code/settings', (req, res) => {
+  const { code } = req.params;
+  const room = getOrCreateRoom(code);
+  Object.assign(room.settings, req.body);
+  for (const [pid, q] of room.signals) {
+    q.push({ from: 'server', type: 'settings', payload: room.settings });
+  }
+  res.json({ ok: true, settings: room.settings });
+});
+
+app.post('/api/room/:code/action', (req, res) => {
+  const { code } = req.params;
+  const { actorId, targetId, action } = req.body;
+  const room = getOrCreateRoom(code);
+  const actor = room.participants.get(actorId);
+  if (!actor || (actor.role !== 'host' && actor.role !== 'cohost')) return res.status(403).json({ error: 'not authorized' });
+  const target = room.participants.get(targetId);
+  if (!target) return res.status(404).json({ error: 'not found' });
+  if (action === 'admit') target.status = 'in';
+  if (action === 'deny') target.status = 'left';
+  if (action === 'send-to-waiting') {
+    if (target.role === 'host') return res.status(403).json({ error: 'cannot send host' });
+    target.status = 'waiting';
+  }
+  if (action === 'pin') {
+    const pinnedCount = Array.from(room.participants.values()).filter(p => p.pinned && p.status === 'in').length;
+    if (pinnedCount >= 9 && !target.pinned) return res.status(400).json({ error: 'Max 9 pins allowed' });
+    target.pinned = true;
+  }
+  if (action === 'unpin') target.pinned = false;
+  if (action === 'grant-cohost') target.role = 'cohost';
+  if (action === 'revoke-cohost') target.role = 'guest';
+  for (const [pid, q] of room.signals) {
+    q.push({ from: 'server', type: 'participant-update', payload: { id: targetId, ...target } });
+  }
+  res.json({ ok: true });
+});
+
+app.get('/api/room/:code/state', (req, res) => {
+  const room = getOrCreateRoom(req.params.code);
+  const participants = Object.fromEntries(room.participants);
+  res.json({ settings: room.settings, participants });
+});
+
+const distPath = path.join(__dirname, '..', 'dist');
+app.use(express.static(distPath));
+app.get('*', (req, res) => {
+  res.sendFile(path.join(distPath, 'index.html'));
+});
+
+const PORT = process.env.PORT || 3001;
+app.listen(PORT, () => console.log(`Signaling server on :${PORT}`));
