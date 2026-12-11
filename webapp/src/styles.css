@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Syne", "Outfit", ui-sans-serif, sans-serif;
+  --color-bg: #070b14;
+  --color-surface: #121826;
+  --color-surface-2: #1a2333;
+  --color-fg: #e8eef7;
+  --color-muted: #8b97ab;
+  --color-primary: #22d3ee;
+  --color-primary-ink: #04262c;
+  --color-danger: #fb7185;
+  --color-border: #243044;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  body {
+    font-family: var(--font-sans);
+    background: var(--color-bg);
+    color: var(--color-fg);
+    min-height: 100dvh;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  h1, h2, h3 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+}
+
+@keyframes unity-float {
+  from {
+    transform: translateY(8px);
+    opacity: 1;
+  }
+  to {
+    transform: translateY(-72px);
+    opacity: 0;
+  }
+}
+
+.unity-float {
+  animation: unity-float 1.6s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .unity-float {
+    animation: none;
+    opacity: 1;
+  }
+}

@@ -1,24 +1,23 @@
 # Unity
 
-Prototype for a meeting app that is 10x better than Zoom Workplace on the dimensions that matter: join friction, footprint, privacy defaults, durable output, cost, and platform consistency.
+Instant video rooms. A camera is required to enter, and it stays on for the meeting. The first person with the host code becomes host. Guests join with the room code only.
 
-## What's included
+## Current build
 
-- Competitive analysis and product spec
-- React + Vite client with WebRTC mesh
-- Express signaling server
-- Electron desktop app + NSIS installer support
-- PWA, Capacitor, and Tauri configs
+The latest app is in [`webapp/`](webapp/).
 
-## Run locally
+- Camera and microphone are required before join. There is no camera-off control.
+- Host code locks the host seat for the room. A wrong code joins as a guest.
+- WebRTC mesh for video, screen share, chat, reactions, raise hand, and notes.
+- Studio audio turns echo cancellation off. Pin up to nine people.
+- Decisions can be extracted from notes and chat, then exported.
+
+## Desktop shell
+
+The repo still includes the earlier Electron, Capacitor, and Tauri packaging files.
 
 ```bash
 npm install
 npm run dev
-```
-
-## Electron installer
-
-```bash
 npm run dist:win
 ```
