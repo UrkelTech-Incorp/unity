@@ -1,6 +1,6 @@
 {
   "name": "unity",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "main": "electron/main.js",
   "type": "module",
@@ -9,6 +9,7 @@
     "server": "node server/index.js",
     "client": "vite",
     "build": "vite build",
+    "postinstall": "node scripts/after-install.js",
     "preview": "vite preview",
     "electron": "npm run build && electron .",
     "electron:dev": "concurrently -k \"npm run server\" \"npm run client\" \"wait-on http://127.0.0.1:5173 http://127.0.0.1:3001 && node electron/open-dev.js\"",
@@ -54,8 +55,10 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
+      "runAfterFinish": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
+      "shortcutName": "Unity",
       "installerIcon": "public/icon.ico",
       "uninstallerIcon": "public/icon.ico",
       "installerHeaderIcon": "public/icon.ico"
@@ -63,9 +66,13 @@
     "mac": {
       "identity": null,
       "target": [
-        "dmg"
+        "dmg",
+        "pkg"
       ],
       "icon": "public/icon-512.png"
+    },
+    "pkg": {
+      "scripts": "build/pkg-scripts"
     },
     "linux": {
       "target": [

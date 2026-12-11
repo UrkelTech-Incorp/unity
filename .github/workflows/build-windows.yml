@@ -6,6 +6,9 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -18,11 +21,14 @@ jobs:
 
       - name: Install dependencies
         run: npm install
+        env:
+          UNITY_SKIP_LAUNCH: "1"
 
       - name: Build installer
         run: npm run dist:win
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+          UNITY_SKIP_LAUNCH: "1"
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
@@ -34,6 +40,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          name: Unity ${{ github.ref_name }}
           files: release/*.exe
+          body: |
+            Unity builds the meeting client and opens when installation finishes.
+            On the last Windows setup page, leave **Run Unity** checked.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

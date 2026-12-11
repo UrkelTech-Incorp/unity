@@ -1,0 +1,5 @@
+#!/bin/bash
+# Open Unity when the Mac installer finishes.
+sleep 1
+open -b app.unity || open "/Applications/Unity.app" || true
+exit 0

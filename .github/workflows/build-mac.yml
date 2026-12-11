@@ -6,6 +6,9 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
@@ -18,22 +21,33 @@ jobs:
 
       - name: Install dependencies
         run: npm install
+        env:
+          UNITY_SKIP_LAUNCH: "1"
 
-      - name: Build DMG
+      - name: Build installers
         run: npm run dist:mac
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+          UNITY_SKIP_LAUNCH: "1"
 
-      - name: Upload DMG
+      - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
           name: Unity-macOS
-          path: release/*.dmg
+          path: |
+            release/*.dmg
+            release/*.pkg
 
       - name: Attach to Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: release/*.dmg
+          name: Unity ${{ github.ref_name }}
+          files: |
+            release/*.dmg
+            release/*.pkg
+          body: |
+            Unity builds the meeting client and opens when installation finishes.
+            The Mac package opens Unity at the end of installation. The disk image is a drag-to-Applications install.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
