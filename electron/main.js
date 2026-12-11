@@ -29,7 +29,8 @@ function startServer() {
 }
 
 async function createWindow() {
-  await startServer();
+  const devUrl = process.env.ELECTRON_START_URL;
+  if (!devUrl) await startServer();
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -39,7 +40,7 @@ async function createWindow() {
     title: 'Unity',
     icon: path.join(appRoot(), 'public', 'icon-512.png'),
   });
-  mainWindow.loadURL('http://127.0.0.1:3001');
+  mainWindow.loadURL(devUrl || 'http://127.0.0.1:3001');
   mainWindow.on('closed', () => {
     mainWindow = null;
   });

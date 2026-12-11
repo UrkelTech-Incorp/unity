@@ -1,3 +1,5 @@
+import fs from 'fs';
+import { spawnSync } from 'child_process';
 import express from 'express';
 import cors from 'cors';
 import path from 'path';
@@ -162,9 +164,49 @@ app.get('/api/room/:code/state', (req, res) => {
 });
 
 const distPath = path.join(__dirname, '..', 'dist');
+const indexFile = path.join(distPath, 'index.html');
+
+function missingClientPage() {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Unity</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0f172a; color: #f1f5f9; font-family: system-ui, sans-serif; }
+    main { max-width: 36rem; padding: 32px; }
+    code { display: block; margin: 8px 0 16px; padding: 10px 12px; background: #1e293b; border-radius: 8px; }
+    p { color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Unity client was not found</h1>
+    <p>Build the client, then refresh this page:</p>
+    <code>npm run build</code>
+    <p>Or run the Vite dev server and open http://localhost:5173 :</p>
+    <code>npm run client</code>
+  </main>
+</body>
+</html>`;
+}
+
+if (!fs.existsSync(indexFile) && !process.env.ELECTRON_RUN_AS_NODE) {
+  const built = spawnSync('npm', ['run', 'build'], {
+    cwd: path.join(__dirname, '..'),
+    stdio: 'inherit',
+    shell: true,
+  });
+  if (built.status !== 0) {
+    console.error('Client build failed. Run `npm run build` or `npm run client`.');
+  }
+}
+
 app.use(express.static(distPath));
 app.get('*', (req, res) => {
-  res.sendFile(path.join(distPath, 'index.html'));
+  if (req.path.startsWith('/api')) return res.status(404).json({ error: 'not found' });
+  if (fs.existsSync(indexFile)) return res.sendFile(indexFile);
+  res.status(503).type('html').send(missingClientPage());
 });
 
 const PORT = process.env.PORT || 3001;

@@ -18,6 +18,13 @@ The repo still includes the earlier Electron, Capacitor, and Tauri packaging fil
 
 ```bash
 npm install
+npm run build
+npm run server
+```
+
+If the page says the client was not found, build it with `npm run build`, or run the Vite dev server with `npm run client` and open http://localhost:5173.
+
+```bash
 npm run dev
 npm run dist:win
 ```
