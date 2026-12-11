@@ -38,4 +38,17 @@ button.danger { background: var(--danger); }
 }
 .emoji-float { pointer-events: none; }
 .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
-.panel { background: var(--card); padding: 16px; border-radius: 12px; margin-top: 16px; }
+video { width: 100%; height: 220px; object-fit: cover; border-radius: 8px; background: #020617; display: block; }
+.placeholder { height: 220px; display: grid; place-items: center; background: #020617; border-radius: 8px; font-size: 2rem; }
+.name { margin: 8px 0 0; }
+.lobby { display: grid; gap: 24px; max-width: 880px; }
+.brand { color: var(--accent); margin-bottom: 0; }
+.lede { color: var(--muted); }
+label { display: block; margin-top: 12px; color: var(--muted); }
+input { width: 100%; margin-top: 4px; }
+.error { color: var(--danger); }
+.notice { color: var(--muted); }
+.topbar { display: flex; justify-content: space-between; align-items: center; }
+.topbar p { margin: 0; color: var(--muted); }
+form.panel { display: flex; flex-direction: column; }
+form.panel button { margin-top: 16px; }

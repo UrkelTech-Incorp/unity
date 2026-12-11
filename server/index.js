@@ -23,6 +23,7 @@ function createRoom(code) {
       locked: false,
       maxParticipants: MAX_PARTICIPANTS
     },
+    hostCode: '',
     participants: new Map(),
     signals: new Map(),
     joinLog: [],
@@ -80,7 +81,7 @@ app.post('/api/signal/:code', (req, res) => {
 
 app.post('/api/join/:code', (req, res) => {
   const { code } = req.params;
-  const { name, id } = req.body;
+  const { name, id, hostCode } = req.body;
   const ip = req.ip || 'unknown';
   const room = getOrCreateRoom(code);
   const activeCount = Array.from(room.participants.values()).filter(p => p.status !== 'left').length;
@@ -88,12 +89,21 @@ app.post('/api/join/:code', (req, res) => {
     return res.status(403).json({ error: 'Room full', max: room.settings.maxParticipants || MAX_PARTICIPANTS });
   }
   const { score, reasons } = scoreSpam(name || 'Guest', ip, room);
-  const isHost = room.participants.size === 0;
-  const role = isHost ? 'host' : 'guest';
+  const hostAlive = Array.from(room.participants.values()).some(p => p.role === 'host' && p.status !== 'left');
+  let role = 'guest';
+  let notice = '';
+  if (hostCode && !room.hostCode) {
+    room.hostCode = hostCode;
+    role = 'host';
+  } else if (hostCode && room.hostCode === hostCode && !hostAlive) {
+    role = 'host';
+  } else if (hostCode) {
+    notice = 'That host code does not match this room, so you joined as a guest.';
+  }
   let status = 'in';
   if (room.settings.locked) status = 'waiting';
-  else if (room.settings.waitingRoomEnabled && !isHost) status = 'waiting';
-  else if (room.settings.holdSuspiciousJoins && score > 40 && !isHost) status = 'waiting';
+  else if (room.settings.waitingRoomEnabled && role !== 'host') status = 'waiting';
+  else if (room.settings.holdSuspiciousJoins && score > 40 && role !== 'host') status = 'waiting';
   room.participants.set(id, { name: name || 'Guest', role, status, spamScore: score, reasons, pinned: false, audioMode: 'standard' });
   for (const [pid, q] of room.signals) {
     if (pid !== id) q.push({ from: 'server', type: 'participant-update', payload: { id, ...room.participants.get(id) } });
@@ -104,7 +114,7 @@ app.post('/api/join/:code', (req, res) => {
     if (pid !== id) existing[pid] = { id: pid, ...p };
   }
   room.signals.get(id).push({ from: 'server', type: 'full-state', payload: { participants: existing, settings: room.settings } });
-  res.json({ ok: true, role, status, spamScore: score, reasons, settings: room.settings, participantCount: activeCount + 1 });
+  res.json({ ok: true, role, status, spamScore: score, reasons, settings: room.settings, participantCount: activeCount + 1, notice });
 });
 
 app.post('/api/room/:code/settings', (req, res) => {

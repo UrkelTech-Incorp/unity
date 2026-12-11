@@ -37,6 +37,7 @@
     "directories": {
       "output": "release"
     },
+    "asar": false,
     "files": [
       "dist/**/*",
       "electron/**/*",
@@ -60,6 +61,7 @@
       "installerHeaderIcon": "public/icon.ico"
     },
     "mac": {
+      "identity": null,
       "target": [
         "dmg"
       ],

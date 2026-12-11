@@ -9,15 +9,23 @@ const __dirname = path.dirname(__filename);
 let mainWindow;
 let serverProcess;
 
+function appRoot() {
+  return app.isPackaged ? app.getAppPath() : path.join(__dirname, '..');
+}
+
 function startServer() {
-  return new Promise((resolve) => {
-    const serverPath = path.join(__dirname, '..', 'server', 'index.js');
-    serverProcess = spawn('node', [serverPath], {
-      env: { ...process.env, PORT: '3001' },
-      stdio: 'inherit'
-    });
-    setTimeout(resolve, 1500);
+  const root = appRoot();
+  const serverPath = path.join(root, 'server', 'index.js');
+  serverProcess = spawn(process.execPath, [serverPath], {
+    cwd: root,
+    env: {
+      ...process.env,
+      PORT: '3001',
+      ELECTRON_RUN_AS_NODE: '1',
+    },
+    stdio: 'inherit',
   });
+  return new Promise((resolve) => setTimeout(resolve, 1200));
 }
 
 async function createWindow() {
@@ -29,10 +37,12 @@ async function createWindow() {
     minHeight: 600,
     webPreferences: { nodeIntegration: false, contextIsolation: true },
     title: 'Unity',
-    icon: path.join(__dirname, '..', 'public', 'icon-256.png')
+    icon: path.join(appRoot(), 'public', 'icon-512.png'),
   });
-  mainWindow.loadURL('http://localhost:3001');
-  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.loadURL('http://127.0.0.1:3001');
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
 }
 
 app.whenReady().then(createWindow);
