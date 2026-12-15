@@ -30,4 +30,4 @@ Output lands in `release/`.
 
 - First joiner with a **host code** becomes host; the code is locked for the room.
 - Pure mesh WebRTC — practical for small rooms. Large rooms need an SFU later.
-- Max 500 participants, max 9 pins (enforced server-side).
+- Max 500 participants in a room and max 9 pins (enforced server-side). Media is a browser mesh, so only the first 16 admitted people (webapp: the host plus the first 15 to join) exchange video; everyone else is roster-only. Real 500-way video needs an SFU (LiveKit, mediasoup, Janus, ...).

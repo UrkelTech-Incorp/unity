@@ -1,6 +1,9 @@
 // Basic service worker for PWA offline shell
-const CACHE = 'unity-v1';
-const ASSETS = ['/', '/index.html', '/src/main.jsx', '/src/App.jsx', '/src/index.css'];
+const CACHE = 'unity-v2';
+// Only URLs that exist in BOTH dev and the production build. The old list
+// ('/src/main.jsx', ...) 404s in dist/, which makes cache.addAll() reject and
+// the worker never install; in dev it served stale source modules cache-first.
+const ASSETS = ['/', '/index.html', '/manifest.json'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
@@ -9,11 +12,17 @@ self.addEventListener('install', (e) => {
 });
 
 self.addEventListener('activate', (e) => {
-  e.waitUntil(self.clients.claim());
+  e.waitUntil(
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
 });
 
 self.addEventListener('fetch', (e) => {
-  e.respondWith(
-    caches.match(e.request).then(cached => cached || fetch(e.request))
-  );
+  const url = new URL(e.request.url);
+  // Never intercept the signaling API (long-poll GETs, POSTs) or cross-origin calls.
+  if (e.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
+  // Network first so a new deploy is never masked by a stale cached shell.
+  e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
 });

@@ -14,6 +14,9 @@ app.use(express.json());
 
 const rooms = new Map();
 const MAX_PARTICIPANTS = 500;
+// Media is a full mesh in every browser, so only the first MAX_MEDIA_PEERS + 1 admitted people
+// connect video to each other; the rest see the roster. Sent to clients in the join response.
+const MAX_MEDIA_PEERS = 15;
 
 function createRoom(code) {
   return {
@@ -83,7 +86,10 @@ app.post('/api/signal/:code', (req, res) => {
 
 app.post('/api/join/:code', (req, res) => {
   const { code } = req.params;
-  const { name, id, hostCode } = req.body;
+  const { name, id, hostCode } = req.body || {};
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+    return res.status(400).json({ error: 'A valid participant id is required.' });
+  }
   const ip = req.ip || 'unknown';
   const room = getOrCreateRoom(code);
   const activeCount = Array.from(room.participants.values()).filter(p => p.status !== 'left').length;
@@ -112,17 +118,47 @@ app.post('/api/join/:code', (req, res) => {
   }
   if (!room.signals.has(id)) room.signals.set(id, []);
   const existing = {};
+  const order = [];
   for (const [pid, p] of room.participants) {
-    if (pid !== id) existing[pid] = { id: pid, ...p };
+    // Skip people who left: with up to 500 participants this payload is sent on every join.
+    if (pid !== id && p.status !== 'left') {
+      existing[pid] = { id: pid, ...p };
+      order.push(pid);
+    }
   }
-  room.signals.get(id).push({ from: 'server', type: 'full-state', payload: { participants: existing, settings: room.settings } });
-  res.json({ ok: true, role, status, spamScore: score, reasons, settings: room.settings, participantCount: activeCount + 1, notice });
+  room.signals.get(id).push({ from: 'server', type: 'full-state', payload: { participants: existing, order, settings: room.settings } });
+  res.json({ ok: true, role, status, spamScore: score, reasons, settings: room.settings, participantCount: activeCount + 1, mediaPeerLimit: MAX_MEDIA_PEERS, notice });
+});
+
+app.post('/api/leave/:code', (req, res) => {
+  const { code } = req.params;
+  const { id } = req.body || {};
+  const room = rooms.get(code);
+  const person = room && room.participants.get(id);
+  if (!person) return res.json({ ok: true });
+  person.status = 'left';
+  person.pinned = false;
+  room.signals.delete(id);
+  for (const [pid, q] of room.signals) {
+    q.push({ from: 'server', type: 'participant-update', payload: { id, ...person } });
+  }
+  res.json({ ok: true });
 });
 
 app.post('/api/room/:code/settings', (req, res) => {
   const { code } = req.params;
   const room = getOrCreateRoom(code);
-  Object.assign(room.settings, req.body);
+  const { actorId, ...changes } = req.body || {};
+  const actor = room.participants.get(actorId);
+  if (!actor || actor.status === 'left' || (actor.role !== 'host' && actor.role !== 'cohost')) {
+    return res.status(403).json({ error: 'not authorized' });
+  }
+  for (const key of ['waitingRoomEnabled', 'holdSuspiciousJoins', 'locked']) {
+    if (typeof changes[key] === 'boolean') room.settings[key] = changes[key];
+  }
+  if (Number.isInteger(changes.maxParticipants)) {
+    room.settings.maxParticipants = Math.min(MAX_PARTICIPANTS, Math.max(1, changes.maxParticipants));
+  }
   for (const [pid, q] of room.signals) {
     q.push({ from: 'server', type: 'settings', payload: room.settings });
   }

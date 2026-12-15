@@ -12,6 +12,42 @@
 export type SignalKind = "offer" | "answer" | "ice";
 
 /**
+ * Room capacity: the single source of truth. The signaling roster query, the
+ * server-side admission check and the UI all read this (the root Express server
+ * in server/index.js is plain JS in another package and mirrors it as
+ * MAX_PARTICIPANTS = 500).
+ */
+export const MAX_ROOM_PEERS = 500;
+
+/**
+ * Media is a full mesh (one RTCPeerConnection per pair), which does not scale
+ * past a handful of video senders. A client therefore holds at most this many
+ * peer connections; a room larger than MAX_MEDIA_PEERS + 1 is split into a
+ * media group (host first, then join order) and an audience that only sees the
+ * roster. Carrying 500 live video streams needs an SFU, not more peers here.
+ */
+export const MAX_MEDIA_PEERS = 15;
+
+/**
+ * Deterministic media group. Every client runs this on the same roster (ordered
+ * by join time) and gets the same answer, so both ends of a pair agree on
+ * whether to connect. The host outranks everyone; after that it is join order.
+ */
+export function pickMediaPeers(
+  selfId: string,
+  roster: { id: string }[],
+  host: string | null | undefined,
+  limit: number = MAX_MEDIA_PEERS,
+): { audience: boolean; peers: Set<string> } {
+  const ids = roster.map((p) => p.id);
+  if (!ids.includes(selfId)) ids.push(selfId); // we may not be in a cached roster yet
+  const ranked = host && ids.includes(host) ? [host, ...ids.filter((id) => id !== host)] : ids;
+  const group = ranked.slice(0, limit + 1);
+  if (!group.includes(selfId)) return { audience: true, peers: new Set() };
+  return { audience: false, peers: new Set(group.filter((id) => id !== selfId)) };
+}
+
+/**
  * Wire contract between this client and the signaling relay the app provides
  * at /api/rtc (see the multiplayer-p2p skill for a reference implementation).
  * The client only needs these shapes — the relay's storage is the app's choice.
@@ -27,9 +63,16 @@ export interface SignalRow {
   payload: unknown;
 }
 export interface RtcPollResponse {
+  /** Roster in JOIN ORDER (earliest first), at most MAX_ROOM_PEERS entries. */
   peers: PeerRow[];
+  /** Fingerprint of `peers`; send it back as `rh` to skip re-downloading an unchanged roster. */
+  rosterHash?: string;
+  /** Peer id currently holding the host seat (null when nobody live does). */
+  host: string | null;
   signals: SignalRow[];
 }
+/** What the relay returns when the client sent a matching `rh`: roster omitted. */
+export type RtcPollDelta = Omit<RtcPollResponse, "peers"> & { peers?: PeerRow[] };
 
 export interface PeerInfo {
   id: string;
@@ -222,12 +265,14 @@ export class P2PRoom {
 
   private reconcileRoster(peers: { id: string; name: string }[]): void {
     const alive = new Set(peers.map((p) => p.id));
+    // Full mesh does not scale: only dial the deterministic media group (see MAX_MEDIA_PEERS).
+    const group = pickMediaPeers(this.opts.selfId, peers, null);
     for (const p of peers) {
       if (p.id === this.opts.selfId) continue;
       const existing = this.peers.get(p.id);
       if (existing) {
         existing.info.name = p.name;
-      } else {
+      } else if (group.peers.has(p.id) && this.peers.size < MAX_MEDIA_PEERS) {
         // Exactly one side dials each pair; the other waits for the offer.
         this.connectTo(p.id, p.name, this.opts.selfId > p.id);
       }
