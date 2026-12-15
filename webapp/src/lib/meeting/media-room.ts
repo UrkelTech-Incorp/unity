@@ -1,4 +1,11 @@
-import { defaultIceServers, type SignalKind } from "@/lib/multiplayer/p2p";
+import {
+  MAX_MEDIA_PEERS,
+  defaultIceServers,
+  pickMediaPeers,
+  type PeerRow,
+  type RtcPollDelta,
+  type SignalKind,
+} from "@/lib/multiplayer/p2p";
 
 export type Role = "host" | "guest";
 
@@ -12,7 +19,18 @@ export type PeerView = {
 };
 
 export type RoomEvent =
-  | { type: "peers"; peers: PeerView[] }
+  | {
+      type: "peers";
+      /** Peers we hold a media connection to (at most MAX_MEDIA_PEERS). */
+      peers: PeerView[];
+      /** Everyone in the room incl. us. Can be far larger than peers.length + 1. */
+      total: number;
+      /** True when the room is bigger than the media group and we are not in it: roster only, no video. */
+      audience: boolean;
+      /** Roster-only people (no media connection), first 100 in join order. */
+      others: PeerRow[];
+    }
+  | { type: "full"; max: number }
   | { type: "chat"; from: string; name: string; text: string; ts: number }
   | { type: "react"; from: string; emoji: string }
   | { type: "mute" }
@@ -36,10 +54,18 @@ type Slot = {
   role: Role;
   hand: boolean;
   stream: MediaStream | null;
+  /** When this pair last made progress (created or connected); drives the stall watchdog. */
+  since: number;
+  attempts: number;
 };
 
 const FAST = 400;
 const IDLE = 2000;
+/** Audience members hold no connection and need no fast signaling: poll slower as the room grows. */
+const AUDIENCE_IDLE_MAX = 12_000;
+const STALL_MS = 12_000;
+const MAX_ATTEMPTS = 3;
+const OTHERS_SHOWN = 100;
 
 export class MediaRoom {
   private peers = new Map<string, Slot>();
@@ -49,6 +75,11 @@ export class MediaRoom {
   private queues = new Map<string, Promise<void>>();
   private local: MediaStream | null = null;
   private outbox: AppMsg[] = [];
+  private roster: PeerRow[] = [];
+  private rosterHash = "";
+  private audience = false;
+  /** Peers whose pair stalled MAX_ATTEMPTS times; skipped until they leave the roster. */
+  private gaveUp = new Set<string>();
 
   constructor(
     private readonly opts: {
@@ -79,7 +110,7 @@ export class MediaRoom {
     } catch {
       /* retry on the loop */
     }
-    if (!this.closed) this.schedule(this.busy() ? FAST : IDLE);
+    if (!this.closed) this.schedule(this.nextDelay());
   }
 
   close() {
@@ -127,7 +158,41 @@ export class MediaRoom {
   private schedule(ms: number) {
     if (this.closed) return;
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.poll(), ms);
+    // +-10% jitter so a room that joined together doesn't poll in lockstep.
+    this.timer = setTimeout(() => void this.poll(), ms * (0.9 + Math.random() * 0.2));
+  }
+
+  private nextDelay() {
+    if (this.busy()) return FAST;
+    if (this.audience) return Math.min(AUDIENCE_IDLE_MAX, IDLE + 20 * this.roster.length);
+    return IDLE;
+  }
+
+  /**
+   * A pair that never reaches "connected" (offer dropped because the other side's view of the
+   * roster briefly disagreed, NAT, suspend) is rebuilt by the dialer; the other side just frees the slot.
+   */
+  private watchdog() {
+    const now = Date.now();
+    for (const [id, slot] of [...this.peers]) {
+      if (slot.pc.connectionState === "connected") {
+        slot.since = now;
+        slot.attempts = 0;
+        continue;
+      }
+      if (now - slot.since < STALL_MS) continue;
+      slot.pc.close();
+      this.peers.delete(id);
+      if (slot.attempts + 1 >= MAX_ATTEMPTS) {
+        this.gaveUp.add(id);
+        continue;
+      }
+      if (this.opts.selfId > id) {
+        this.connect(id, slot.name, true, slot.role);
+        const fresh = this.peers.get(id);
+        if (fresh) fresh.attempts = slot.attempts + 1;
+      }
+    }
   }
 
   private busy() {
@@ -141,10 +206,11 @@ export class MediaRoom {
     if (this.closed) return;
     try {
       await this.pollOnce();
+      this.watchdog();
     } catch {
       /* transient */
     }
-    this.schedule(this.busy() ? FAST : IDLE);
+    this.schedule(this.nextDelay());
   }
 
   private async pollOnce() {
@@ -154,14 +220,21 @@ export class MediaRoom {
       name: this.opts.name,
       since: String(this.cursor),
     });
+    // Echo the last roster fingerprint: an unchanged 500-person roster is then not re-sent.
+    if (this.rosterHash) params.set("rh", this.rosterHash);
     const res = await fetch(`/api/rtc?${params}`);
-    if (!res.ok || this.closed) return;
-    const body = (await res.json()) as {
-      peers: { id: string; name: string }[];
-      signals: { id: number; from: string; kind: SignalKind; payload: unknown }[];
-    };
-    this.reconcile(body.peers);
-    const roster = new Set(body.peers.map((p) => p.id));
+    if (this.closed) return;
+    if (res.status === 403) {
+      const err = (await res.json().catch(() => null)) as { error?: string; max?: number } | null;
+      if (err?.error === "room full") this.opts.onEvent({ type: "full", max: err.max ?? 0 });
+      return;
+    }
+    if (!res.ok) return;
+    const body = (await res.json()) as RtcPollDelta;
+    if (body.peers) this.roster = body.peers;
+    this.rosterHash = body.rosterHash ?? "";
+    this.reconcile(this.roster, body.host);
+    const roster = new Set(this.roster.map((p) => p.id));
     for (const sig of body.signals) {
       this.cursor = Math.max(this.cursor, sig.id);
       await this.onSignal(sig.from, sig.kind, sig.payload, roster);
@@ -169,24 +242,40 @@ export class MediaRoom {
     }
   }
 
-  private reconcile(peers: { id: string; name: string }[]) {
+  private reconcile(peers: { id: string; name: string }[], host?: string | null) {
     const alive = new Set(peers.map((p) => p.id));
+    for (const id of this.gaveUp) if (!alive.has(id)) this.gaveUp.delete(id);
+    // Media is a full mesh, so only the deterministic group (host + first joiners) connects.
+    const group = pickMediaPeers(this.opts.selfId, peers, host);
+    this.audience = group.audience;
     for (const peer of peers) {
       if (peer.id === this.opts.selfId) continue;
+      // Role comes from the server's host seat (/api/rtc claim), not from the peer's own hello.
+      const role: Role | undefined = host === undefined ? undefined : peer.id === host ? "host" : "guest";
       const slot = this.peers.get(peer.id);
-      if (slot) slot.name = peer.name || slot.name;
-      else this.connect(peer.id, peer.name, this.opts.selfId > peer.id);
+      if (slot) {
+        slot.name = peer.name || slot.name;
+        if (role) slot.role = role;
+      } else if (
+        group.peers.has(peer.id) &&
+        !this.gaveUp.has(peer.id) &&
+        this.peers.size < MAX_MEDIA_PEERS
+      ) {
+        this.connect(peer.id, peer.name, this.opts.selfId > peer.id, role);
+      }
     }
     for (const [id, slot] of this.peers) {
-      if (!alive.has(id)) {
+      // Drop leavers; drop everyone if we became audience; drop unconnected pairs the group no longer wants.
+      if (!alive.has(id) || this.audience || (!group.peers.has(id) && slot.pc.connectionState !== "connected")) {
         slot.pc.close();
         this.peers.delete(id);
       }
     }
+    this.tuneVideo();
     this.emit();
   }
 
-  private connect(peerId: string, name: string, initiator: boolean) {
+  private connect(peerId: string, name: string, initiator: boolean, role: Role = "guest") {
     if (this.closed) return;
     const pc = new RTCPeerConnection({ iceServers: defaultIceServers() });
     const slot: Slot = {
@@ -195,9 +284,11 @@ export class MediaRoom {
       ignoreOffer: false,
       pending: [],
       name: name || "Guest",
-      role: "guest",
+      role,
       hand: false,
       stream: null,
+      since: Date.now(),
+      attempts: 0,
     };
     this.peers.set(peerId, slot);
     this.syncSenders(slot);
@@ -205,7 +296,10 @@ export class MediaRoom {
     pc.onicecandidate = (e) => {
       if (e.candidate) void this.signal(peerId, "ice", e.candidate.toJSON());
     };
-    pc.onconnectionstatechange = () => this.emit();
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "connected") this.tuneVideo();
+      this.emit();
+    };
     pc.ontrack = (e) => {
       slot.stream = e.streams[0] ?? new MediaStream([e.track]);
       this.emit();
@@ -249,7 +343,7 @@ export class MediaRoom {
 
   private onApp(slot: Slot, msg: AppMsg) {
     if (msg.t === "hello") {
-      slot.role = msg.role;
+      // msg.role is self-reported and untrusted; the roster poll sets slot.role.
       slot.name = msg.name || slot.name;
       this.emit();
       return;
@@ -287,13 +381,42 @@ export class MediaRoom {
       stream: slot.stream,
       state: slot.pc.connectionState,
     }));
-    this.opts.onEvent({ type: "peers", peers });
+    const others = this.roster
+      .filter((p) => p.id !== this.opts.selfId && !this.peers.has(p.id))
+      .slice(0, OTHERS_SHOWN);
+    const total = Math.max(this.roster.length, this.peers.size + 1);
+    this.opts.onEvent({ type: "peers", peers, total, audience: this.audience, others });
+  }
+
+  /**
+   * Each extra connection re-encodes and uploads our video again. Scale the outgoing video
+   * down as the group grows so a 16-person group is not 15 full 720p uploads.
+   * Best effort: setParameters can fail before negotiation finishes; it is re-applied on connect.
+   */
+  private tuneVideo() {
+    const n = this.peers.size;
+    const scale = n > 8 ? 4 : n > 4 ? 2 : 1;
+    const maxBitrate = n > 8 ? 150_000 : n > 4 ? 400_000 : undefined;
+    for (const slot of this.peers.values()) {
+      for (const sender of slot.pc.getSenders()) {
+        if (sender.track?.kind !== "video") continue;
+        const params = sender.getParameters();
+        const enc = params.encodings?.[0];
+        if (!enc) continue;
+        if ((enc.scaleResolutionDownBy ?? 1) === scale && enc.maxBitrate === maxBitrate) continue;
+        enc.scaleResolutionDownBy = scale;
+        if (maxBitrate) enc.maxBitrate = maxBitrate;
+        else delete enc.maxBitrate;
+        void sender.setParameters(params).catch(() => {});
+      }
+    }
   }
 
   private async onSignal(from: string, kind: SignalKind, payload: unknown, roster: Set<string>) {
     let slot = this.peers.get(from);
     if (!slot) {
-      if (!roster.has(from)) return;
+      // Unknown sender: only accept inside our connection budget (and never while audience).
+      if (!roster.has(from) || this.audience || this.peers.size >= MAX_MEDIA_PEERS) return;
       this.connect(from, "", false);
       slot = this.peers.get(from);
       if (!slot) return;
@@ -329,18 +452,28 @@ export class MediaRoom {
   private signal(to: string, kind: SignalKind, payload: unknown) {
     const prev = this.queues.get(to) ?? Promise.resolve();
     const next = prev.then(async () => {
-      await fetch("/api/rtc", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          op: "signal",
-          room: this.opts.room,
-          from: this.opts.selfId,
-          to,
-          kind,
-          payload,
-        }),
-      });
+      // The relay answers non-2xx on cold-DB/deploy blips. Without a check + retry the
+      // offer/answer is lost for good (no watchdog here) and the pair never connects.
+      for (let attempt = 0; attempt < 3 && !this.closed; attempt++) {
+        try {
+          const res = await fetch("/api/rtc", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              op: "signal",
+              room: this.opts.room,
+              from: this.opts.selfId,
+              to,
+              kind,
+              payload,
+            }),
+          });
+          if (res.ok) return;
+        } catch {
+          /* network blip: retry */
+        }
+        await new Promise((r) => setTimeout(r, 250 * 3 ** attempt));
+      }
     });
     this.queues.set(to, next.catch(() => {}));
     return next;

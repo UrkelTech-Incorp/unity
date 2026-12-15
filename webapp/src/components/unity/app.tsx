@@ -13,6 +13,7 @@ import {
   MessageSquare,
 } from "lucide-react";
 import { MediaRoom, captureMedia, type PeerView, type Role, type RoomEvent } from "@/lib/meeting/media-room";
+import { MAX_MEDIA_PEERS, MAX_ROOM_PEERS } from "@/lib/multiplayer/p2p";
 
 type Session = {
   room: string;
@@ -228,6 +229,11 @@ function Lobby({ onJoin, denied }: { onJoin: (session: Session) => void; denied?
 
 function Meeting({ session, onLeave }: { session: Session; onLeave: (reason?: string) => void }) {
   const [peers, setPeers] = useState<PeerView[]>([]);
+  const [info, setInfo] = useState<{ total: number; audience: boolean; others: { id: string; name: string }[] }>({
+    total: 1,
+    audience: false,
+    others: [],
+  });
   const [local, setLocal] = useState<MediaStream | null>(session.stream);
   const [camError, setCamError] = useState("");
   const [audioMuted, setAudioMuted] = useState(false);
@@ -276,7 +282,11 @@ function Meeting({ session, onLeave }: { session: Session; onLeave: (reason?: st
       role: session.role,
       onEvent: (event: RoomEvent) => {
         if (dead) return;
-        if (event.type === "peers") setPeers(event.peers);
+        if (event.type === "peers") {
+          setPeers(event.peers);
+          setInfo({ total: event.total, audience: event.audience, others: event.others });
+        }
+        if (event.type === "full") finish(`This room is full (${event.max || MAX_ROOM_PEERS} people).`);
         if (event.type === "chat") {
           setChat((prev) => [...prev, { id: `${event.ts}-${prev.length}`, name: event.name, text: event.text }].slice(-80));
         }
@@ -425,6 +435,10 @@ function Meeting({ session, onLeave }: { session: Session; onLeave: (reason?: st
       setNotice("Slow down — too many messages.");
       return;
     }
+    if (info.audience) {
+      setNotice("Chat is limited to the video group in a room this large.");
+      return;
+    }
     recentRef.current.push(now);
     roomRef.current?.send({ t: "chat", text, name: session.name, ts: now });
     setChat((prev) => [...prev, { id: `me-${now}`, name: "You", text }]);
@@ -471,7 +485,7 @@ function Meeting({ session, onLeave }: { session: Session; onLeave: (reason?: st
         <div>
           <p className="font-display text-xl font-bold">Unity</p>
           <p className="text-sm text-muted">
-            {session.room} · {session.role === "host" ? "Host" : "Guest"} · {peers.length + 1} here
+            {session.room} · {session.role === "host" ? "Host" : "Guest"} · {info.total} here
           </p>
         </div>
         <button
@@ -492,6 +506,24 @@ function Meeting({ session, onLeave }: { session: Session; onLeave: (reason?: st
         <p className="border-b border-border bg-surface px-4 py-2 text-sm text-muted">{notice}</p>
       ) : null}
       {camError ? <p className="px-4 py-2 text-sm text-danger">{camError}</p> : null}
+      {info.total > MAX_MEDIA_PEERS + 1 ? (
+        <div className="border-b border-border bg-surface px-4 py-2 text-sm text-muted">
+          <p>
+            {info.audience
+              ? `This room has ${info.total} people. Video is limited to the host and the first ${MAX_MEDIA_PEERS} to join, so you are watching from the audience (no video, chat or hand-raise).`
+              : `This room has ${info.total} people. Video is shared with the host and the first ${MAX_MEDIA_PEERS} to join; everyone else is listed below.`}
+          </p>
+          {info.others.length ? (
+            <details className="mt-1">
+              <summary className="cursor-pointer">Also here ({info.total - peers.length - 1})</summary>
+              <p className="mt-1 max-h-32 overflow-y-auto">
+                {info.others.map((p) => p.name || "Guest").join(", ")}
+                {info.total - peers.length - 1 > info.others.length ? ` and ${info.total - peers.length - 1 - info.others.length} more` : ""}
+              </p>
+            </details>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="relative flex min-h-0 flex-1 flex-col gap-3 p-3 md:flex-row">
         <section className="flex min-w-0 flex-1 flex-col gap-3">
